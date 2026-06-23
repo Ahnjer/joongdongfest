@@ -1,0 +1,722 @@
+import os, sys, tempfile, webbrowser
+
+HTML = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>MAX BEAT PLAY</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body,#root{width:100%;height:100%;overflow:hidden}
+body{background:#0a0a14;color:#fff;font-family:'Segoe UI',Tahoma,Geneva,Verdana,sans-serif;user-select:none}
+@keyframes flicker{0%,100%{opacity:1}92%{opacity:1}93%{opacity:.85}94%{opacity:1}96%{opacity:.9}97%{opacity:1}}
+@keyframes pulse-glow{0%,100%{text-shadow:0 0 20px rgba(0,240,255,.6),0 0 40px rgba(0,240,255,.3)}50%{text-shadow:0 0 30px rgba(0,240,255,.9),0 0 60px rgba(0,240,255,.5),0 0 80px rgba(0,240,255,.2)}}
+@keyframes slide-in-up{from{transform:translateY(40px);opacity:0}to{transform:translateY(0);opacity:1}}
+@keyframes fade-in{from{opacity:0}to{opacity:1}}
+@keyframes judge-pop{0%{transform:scale(.5);opacity:0}30%{transform:scale(1.2);opacity:1}70%{transform:scale(1);opacity:1}100%{transform:scale(1);opacity:0}}
+@keyframes combo-pop{0%{transform:scale(.8)}40%{transform:scale(1.15)}100%{transform:scale(1)}}
+@keyframes star-pulse{0%,100%{opacity:.3;transform:scale(1)}50%{opacity:.8;transform:scale(1.1)}}
+.screen{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.neon-title{font-size:clamp(2.5rem,6vw,4.5rem);font-weight:900;letter-spacing:6px;color:#00f0ff;animation:pulse-glow 2.5s ease-in-out infinite,flicker 8s linear infinite;text-transform:uppercase}
+.neon-btn{background:linear-gradient(45deg,#ff007f,#7f00ff);border:none;color:#fff;padding:14px 44px;font-size:1.1rem;font-weight:700;letter-spacing:2px;border-radius:30px;cursor:pointer;box-shadow:0 0 20px rgba(255,0,127,.5);transition:transform .15s,box-shadow .15s;text-transform:uppercase}
+.neon-btn:hover{transform:scale(1.06);box-shadow:0 0 35px rgba(255,0,127,.8)}
+.neon-btn:active{transform:scale(.97)}
+.neon-btn.secondary{background:transparent;border:2px solid rgba(0,240,255,.5);color:#00f0ff;box-shadow:0 0 10px rgba(0,240,255,.2)}
+.neon-btn.secondary:hover{border-color:#00f0ff;box-shadow:0 0 20px rgba(0,240,255,.5)}
+.scan-effect::before{content:'';position:absolute;inset:0;background:repeating-linear-gradient(0deg,transparent,transparent 2px,rgba(0,0,0,.05) 2px,rgba(0,0,0,.05) 4px);pointer-events:none;z-index:100}
+.grid-bg{background-image:linear-gradient(rgba(0,240,255,.03) 1px,transparent 1px),linear-gradient(90deg,rgba(0,240,255,.03) 1px,transparent 1px);background-size:40px 40px}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useRef, useCallback } = React;
+
+// ─── Constants ───────────────────────────────────────────────────────────────
+const NOTE_FALL_MS = 1400;
+const JUDGMENT_SCORES = { PERFECT: 1000, GREAT: 700, GOOD: 400, MISS: 0 };
+const LANE_COLORS = ['#00f0ff','#ffffff','#00f0ff','#ffffff'];
+const JUDGMENT_COLORS = { PERFECT:'#ffe200', GREAT:'#00f0ff', GOOD:'#00ff88', MISS:'#ff4444' };
+const DIFFICULTY_COLORS = { EASY:'#00ff88', NORMAL:'#00f0ff', HARD:'#ff9900', EXPERT:'#ff2266' };
+const DIFFICULTY_BARS = { EASY:2, NORMAL:5, HARD:8, EXPERT:10 };
+const LANE_COUNT = 4;
+const CANVAS_W = 360;
+const KEY_AREA_H = 110;
+const JUDGMENT_Y_RATIO = 0.82;
+const NOTE_H = 18;
+const NOTE_GAP = 2;
+const LANE_W = CANVAS_W / LANE_COUNT;
+
+// ─── Settings ────────────────────────────────────────────────────────────────
+const DEFAULT_SETTINGS = { keyBinds:['d','f','j','k'], timingOffset:0, judgePreset:'standard' };
+const JUDGE_PRESETS = {
+  lenient:  { perfect:90,  great:170, good:280 },
+  standard: { perfect:60,  great:120, good:200 },
+  strict:   { perfect:35,  great:80,  good:140 },
+};
+function loadSettings() {
+  try {
+    const raw = localStorage.getItem('mbp_settings');
+    if (raw) {
+      const p = JSON.parse(raw);
+      return { keyBinds: p.keyBinds ?? DEFAULT_SETTINGS.keyBinds, timingOffset: p.timingOffset ?? 0, judgePreset: p.judgePreset ?? 'standard' };
+    }
+  } catch {}
+  return { ...DEFAULT_SETTINGS };
+}
+function saveSettings(s) { localStorage.setItem('mbp_settings', JSON.stringify(s)); }
+
+// ─── Charts ──────────────────────────────────────────────────────────────────
+function beat(bpm, b) { return Math.round((60000 / bpm) * b); }
+function buildPattern(bpm, entries) {
+  return entries.flatMap(([b, lanes]) => lanes.map(lane => ({ lane, time: beat(bpm, b) }))).sort((a, b) => a.time - b.time);
+}
+
+const NEON_DRIVE_NOTES = buildPattern(88, [
+  [2,[0]],[3,[2]],[4,[1]],[5,[3]],[6,[0]],[7,[2]],[8,[1]],[9,[3]],
+  [10,[0,3]],[11,[1]],[12,[2]],[13,[0]],[14,[3]],[15,[1]],[16,[2]],
+  [17,[0]],[18,[3]],[19,[1]],[20,[2]],[21,[0,2]],[22,[3]],[23,[1]],[24,[0]],
+  [25,[2]],[26,[3]],[27,[1]],[28,[0]],[29,[2,3]],[30,[1]],[31,[0]],[32,[2]],
+  [33,[1]],[34,[3]],[35,[0]],[36,[2]],[37,[1,3]],[38,[0]],[39,[2]],[40,[1]],
+  [41,[3]],[42,[0]],[43,[2]],[44,[1]],[45,[0,3]],[46,[2]],[47,[1]],[48,[0]],
+  [49,[3]],[50,[1]],[51,[2]],[52,[0]],[53,[1,2]],[54,[3]],[55,[0]],[56,[2]],
+  [57,[1]],[58,[3]],[59,[0,2]],[60,[1]],[61,[3]],[62,[0]],[63,[2]],[64,[1]],
+]);
+const SOLAR_DRIFT_NOTES = buildPattern(108, [
+  [2,[0]],[3,[1]],[3.5,[2]],[4,[3]],[5,[0]],[5.5,[2]],[6,[1]],[7,[3]],
+  [7.5,[0]],[8,[2]],[9,[1,3]],[9.5,[0]],[10,[2]],[11,[1]],[11.5,[3]],[12,[0]],
+  [12.5,[2]],[13,[1]],[14,[3]],[14.5,[0]],[15,[2,3]],[16,[1]],[16.5,[0]],[17,[2]],
+  [17.5,[3]],[18,[1]],[19,[0]],[19.5,[2]],[20,[1,3]],[20.5,[0]],[21,[2]],[22,[1]],
+  [22.5,[3]],[23,[0]],[23.5,[2]],[24,[1]],[25,[3]],[25.5,[0]],[26,[2]],[26.5,[1]],
+  [27,[0,3]],[27.5,[2]],[28,[1]],[29,[3]],[29.5,[0]],[30,[2]],[30.5,[1]],[31,[3]],
+  [31.5,[0,2]],[32,[1]],[33,[3]],[33.5,[0]],[34,[2]],[34.5,[1]],[35,[3]],[36,[0,2]],
+  [36.5,[1]],[37,[3]],[37.5,[0]],[38,[2]],[39,[1]],[39.5,[3]],[40,[0]],[40.5,[2]],
+  [41,[1,3]],[41.5,[0]],[42,[2]],[43,[1]],[43.5,[3]],[44,[0,2]],[45,[1]],[45.5,[3]],
+  [46,[0]],[47,[2]],[47.5,[1]],[48,[3]],
+]);
+const CYBER_FLUX_NOTES = buildPattern(132, [
+  [1,[0]],[1.5,[2]],[2,[1]],[2.5,[3]],[3,[0,2]],[3.5,[1]],[4,[3]],[4.5,[0]],
+  [5,[2]],[5.5,[1,3]],[6,[0]],[6.5,[2]],[7,[1]],[7.5,[3]],[8,[0,2]],[8.5,[1]],
+  [9,[3]],[9.5,[0]],[10,[2,1]],[10.5,[3]],[11,[0]],[11.5,[2]],[12,[1,3]],[12.5,[0]],
+  [13,[2]],[13.5,[1]],[14,[0,3]],[14.5,[2]],[15,[1]],[15.5,[3]],[16,[0]],[16.5,[1,2]],
+  [17,[3]],[17.5,[0]],[18,[2]],[18.5,[1]],[19,[0,3]],[19.5,[2]],[20,[1]],[20.5,[0]],
+  [21,[3]],[21.5,[2,1]],[22,[0]],[22.5,[3]],[23,[2]],[23.25,[1]],[23.5,[0]],[23.75,[3]],
+  [24,[2,1]],[24.5,[0]],[25,[3]],[25.5,[2]],[26,[0,1]],[26.5,[3]],[27,[2]],[27.5,[0]],
+  [28,[1,3]],[28.5,[2]],[29,[0]],[29.5,[1]],[30,[2]],[30.5,[0,3]],[31,[1]],[31.5,[2]],
+  [32,[3]],[32.25,[0]],[32.5,[2]],[32.75,[1]],[33,[3,0]],[33.5,[2]],[34,[1]],[34.5,[3]],
+  [35,[0]],[35.5,[2,1]],[36,[3]],[36.5,[0]],[37,[2]],[37.5,[1,3]],[38,[0]],[38.5,[2]],
+  [39,[1]],[39.25,[3]],[39.5,[0]],[39.75,[2]],[40,[1,3]],[40.5,[0]],[41,[2]],[42,[1,3]],
+]);
+const PHANTOM_GRID_NOTES = buildPattern(158, [
+  [1,[0]],[1.5,[3]],[2,[1,2]],[2.5,[0]],[3,[3]],[3.5,[1]],[4,[0,2]],[4.5,[3]],
+  [5,[1]],[5.25,[2]],[5.5,[0]],[5.75,[3]],[6,[1,2]],[6.5,[0]],[7,[3]],[7.5,[1,2]],
+  [8,[0]],[8.25,[3]],[8.5,[1]],[8.75,[2]],[9,[0,3]],[9.5,[1]],[10,[2]],[10.5,[0,3]],
+  [11,[1]],[11.25,[2]],[11.5,[3]],[11.75,[0]],[12,[1,2]],[12.5,[3]],[13,[0]],[13.5,[2,3]],
+  [14,[1]],[14.25,[0]],[14.5,[3]],[14.75,[1]],[15,[0,2]],[15.5,[3]],[16,[1]],[16.5,[0,2]],
+  [17,[3]],[17.25,[1]],[17.5,[2]],[17.75,[0]],[18,[3,1]],[18.5,[2]],[19,[0]],[19.5,[1,3]],
+  [20,[2]],[20.25,[0]],[20.5,[3]],[20.75,[1]],[21,[0,2]],[21.5,[1]],[22,[3]],[22.5,[0]],
+  [23,[2,1]],[23.5,[3]],[24,[0]],[24.25,[2]],[24.5,[1]],[24.75,[3]],[25,[0,2]],[25.5,[1]],
+  [26,[3]],[26.25,[0]],[26.5,[2]],[26.75,[1]],[27,[3,0]],[27.5,[2]],[28,[1]],[28.5,[3]],
+  [29,[0,2]],[29.25,[1]],[29.5,[3]],[29.75,[0]],[30,[2]],[30.5,[1,3]],[31,[0]],[31.5,[2]],
+  [32,[1]],[32.25,[3]],[32.5,[0]],[32.75,[2]],[33,[1,3]],[33.5,[0]],[34,[2]],[34.5,[1,3]],
+  [35,[0]],[35.5,[2]],[36,[1,3]],[36.5,[0,2]],
+]);
+const VOID_PULSE_NOTES = buildPattern(178, [
+  [0.5,[0]],[1,[2]],[1.5,[1,3]],[2,[0]],[2.5,[2]],[3,[1]],[3.25,[3]],[3.5,[0]],
+  [3.75,[2]],[4,[1,3]],[4.25,[0]],[4.5,[2]],[4.75,[3]],[5,[0,1]],[5.25,[2]],[5.5,[3]],
+  [5.75,[0]],[6,[2,1]],[6.25,[3]],[6.5,[0]],[6.75,[2]],[7,[1,3]],[7.25,[0]],[7.5,[2]],
+  [7.75,[1]],[8,[0,3]],[8.25,[2]],[8.5,[1]],[8.75,[0]],[9,[3,2]],[9.25,[1]],[9.5,[0]],
+  [9.75,[3]],[10,[2,0]],[10.25,[1]],[10.5,[3]],[10.75,[2]],[11,[0,1]],[11.25,[3]],[11.5,[2]],
+  [11.75,[0]],[12,[1,3]],[12.25,[2]],[12.5,[0]],[12.75,[3]],[13,[1,2]],[13.25,[0]],[13.5,[3]],
+  [13.75,[1]],[14,[0,2]],[14.25,[3]],[14.5,[1]],[14.75,[2]],[15,[0,3]],[15.25,[1]],[15.5,[2]],
+  [15.75,[0]],[16,[1,3]],[16.25,[2]],[16.5,[0]],[16.75,[3]],[17,[1,2]],[17.25,[0,3]],[17.5,[1]],
+  [17.75,[2]],[18,[0]],[18.25,[3]],[18.5,[1,2]],[18.75,[0]],[19,[3]],[19.25,[2,1]],[19.5,[0]],
+  [19.75,[3]],[20,[2]],[20.25,[0,1]],[20.5,[3]],[20.75,[2]],[21,[1]],[21.25,[0,3]],[21.5,[2]],
+  [21.75,[1]],[22,[0]],[22.25,[2,3]],[22.5,[1]],[22.75,[0]],[23,[3]],[23.25,[1,2]],[23.5,[0]],
+]);
+const APEX_BREAK_NOTES = buildPattern(210, [
+  [0.5,[0,2]],[1,[1]],[1.25,[3]],[1.5,[0]],[1.75,[2,1]],[2,[3]],[2.25,[0]],[2.5,[1,2]],
+  [2.75,[3]],[3,[0]],[3.25,[2,3]],[3.5,[1]],[3.75,[0]],[4,[2,3]],[4.25,[1]],[4.5,[0]],
+  [4.75,[1,3]],[5,[2]],[5.25,[0,3]],[5.5,[1]],[5.75,[2]],[6,[0,1]],[6.25,[3]],[6.5,[2]],
+  [6.75,[0,3]],[7,[1]],[7.25,[2]],[7.5,[0,3]],[7.75,[1,2]],[8,[0]],[8.25,[3]],[8.5,[1,2]],
+  [8.75,[0]],[9,[2,3]],[9.25,[1]],[9.5,[0]],[9.75,[2,3]],[10,[1]],[10.25,[0]],[10.5,[2,1]],
+  [10.75,[3]],[11,[0,2]],[11.25,[1]],[11.5,[3]],[11.75,[0,2]],[12,[1,3]],[12.25,[0]],[12.5,[2]],
+  [12.75,[1,3]],[13,[0]],[13.25,[2,3]],[13.5,[1]],[13.75,[0]],[14,[2,3]],[14.25,[1,0]],[14.5,[3]],
+  [14.75,[2]],[15,[0,1]],[15.25,[3]],[15.5,[2,0]],[15.75,[1,3]],[16,[2]],[16.25,[0]],[16.5,[1,3]],
+  [16.75,[2]],[17,[0,3]],[17.25,[1]],[17.5,[2]],[17.75,[0,1]],[18,[3]],[18.25,[2]],[18.5,[0,1]],
+  [18.75,[3]],[19,[2,0]],[19.25,[1]],[19.5,[3,2]],[19.75,[0]],[20,[1,3]],[20.25,[2]],[20.5,[0]],
+  [20.75,[1,2]],[21,[3,0]],[21.25,[1]],[21.5,[2]],
+]);
+
+const STAGES = [
+  { id:1, name:'NEON DRIVE',   artist:'Synthwave Circuit', difficulty:'EASY',   bpm:88,  durationMs:beat(88,68),   notes:NEON_DRIVE_NOTES },
+  { id:2, name:'SOLAR DRIFT',  artist:'Horizon Pulse',     difficulty:'EASY',   bpm:108, durationMs:beat(108,52),  notes:SOLAR_DRIFT_NOTES },
+  { id:3, name:'CYBER FLUX',   artist:'Digital Phantom',   difficulty:'NORMAL', bpm:132, durationMs:beat(132,46),  notes:CYBER_FLUX_NOTES },
+  { id:4, name:'PHANTOM GRID', artist:'Neon Protocol',     difficulty:'NORMAL', bpm:158, durationMs:beat(158,40),  notes:PHANTOM_GRID_NOTES },
+  { id:5, name:'VOID PULSE',   artist:'Axiom Breach',      difficulty:'HARD',   bpm:178, durationMs:beat(178,26),  notes:VOID_PULSE_NOTES },
+  { id:6, name:'APEX BREAK',   artist:'Overdrive System',  difficulty:'EXPERT', bpm:210, durationMs:beat(210,25),  notes:APEX_BREAK_NOTES },
+];
+
+// ─── MenuScreen ──────────────────────────────────────────────────────────────
+function MenuScreen({ onStart, onSettings }) {
+  return (
+    <div className="screen scan-effect grid-bg" style={{background:'radial-gradient(ellipse at center,#1a1a3a 0%,#05050f 100%)'}}>
+      {Array.from({length:12}).map((_,i)=>(
+        <div key={i} style={{position:'absolute',width:2+(i%3),height:2+(i%3),borderRadius:'50%',background:i%2===0?'#00f0ff':'#ff007f',left:`${5+i*8}%`,top:`${10+(i*17)%80}%`,opacity:0.3+(i%5)*0.1,animation:`star-pulse ${2+(i%4)*0.5}s ease-in-out infinite`,animationDelay:`${i*0.3}s`}}/>
+      ))}
+      <div style={{position:'absolute',top:'30%',left:0,right:0,height:1,background:'linear-gradient(90deg,transparent,rgba(0,240,255,.3),transparent)'}}/>
+      <div style={{position:'absolute',top:'70%',left:0,right:0,height:1,background:'linear-gradient(90deg,transparent,rgba(255,0,127,.3),transparent)'}}/>
+      <div style={{textAlign:'center',animation:'fade-in 0.8s ease'}}>
+        <div style={{fontSize:'.85rem',letterSpacing:'6px',color:'rgba(0,240,255,.5)',marginBottom:'1.5rem',textTransform:'uppercase'}}>4-KEY RHYTHM GAME</div>
+        <h1 className="neon-title" style={{marginBottom:'.5rem'}}>MAX BEAT</h1>
+        <h1 className="neon-title" style={{color:'#ff007f',textShadow:'0 0 20px rgba(255,0,127,.6),0 0 40px rgba(255,0,127,.3)',marginBottom:'3rem'}}>PLAY</h1>
+        <div style={{animation:'slide-in-up 0.6s ease 0.4s both',display:'flex',flexDirection:'column',alignItems:'center',gap:12}}>
+          <button className="neon-btn" onClick={onStart}>PRESS START</button>
+          <button onClick={onSettings} style={{background:'transparent',border:'1px solid rgba(255,255,255,.15)',color:'rgba(255,255,255,.4)',borderRadius:20,padding:'8px 28px',fontSize:'.75rem',fontWeight:600,letterSpacing:'3px',cursor:'pointer',transition:'all .15s',textTransform:'uppercase'}}
+            onMouseEnter={e=>{e.currentTarget.style.borderColor='rgba(0,240,255,.5)';e.currentTarget.style.color='rgba(0,240,255,.8)'}}
+            onMouseLeave={e=>{e.currentTarget.style.borderColor='rgba(255,255,255,.15)';e.currentTarget.style.color='rgba(255,255,255,.4)'}}>
+            ⚙ SETTINGS
+          </button>
+        </div>
+        <div style={{marginTop:'2.5rem',fontSize:'.8rem',color:'rgba(255,255,255,.3)',letterSpacing:'2px',animation:'fade-in 1s ease 1s both'}}>USE KEYS: D · F · J · K</div>
+      </div>
+    </div>
+  );
+}
+
+// ─── StageSelect ─────────────────────────────────────────────────────────────
+function hexToRgb(hex) {
+  return `${parseInt(hex.slice(1,3),16)},${parseInt(hex.slice(3,5),16)},${parseInt(hex.slice(5,7),16)}`;
+}
+function StageSelect({ onSelect, onBack }) {
+  const [selected, setSelected] = useState(0);
+  const stage = STAGES[selected];
+  return (
+    <div className="screen scan-effect" style={{background:'radial-gradient(ellipse at center,#1a1a3a 0%,#05050f 100%)'}}>
+      <div style={{animation:'fade-in 0.4s ease',width:'100%',maxWidth:780,padding:'0 20px'}}>
+        <h2 style={{textAlign:'center',fontSize:'1rem',letterSpacing:'6px',color:'rgba(0,240,255,.6)',marginBottom:'1.5rem',textTransform:'uppercase'}}>SELECT STAGE</h2>
+        <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:12,marginBottom:'1.5rem'}}>
+          {STAGES.map((s,i)=>{
+            const sel=i===selected, color=DIFFICULTY_COLORS[s.difficulty], bars=DIFFICULTY_BARS[s.difficulty];
+            return (
+              <div key={s.id} onClick={()=>setSelected(i)} style={{background:sel?`rgba(${hexToRgb(color)},.12)`:'rgba(255,255,255,.04)',border:`2px solid ${sel?color:'rgba(255,255,255,.08)'}`,borderRadius:12,padding:'14px 14px 12px',cursor:'pointer',transition:'all .18s ease',transform:sel?'translateY(-5px)':'translateY(0)',boxShadow:sel?`0 0 20px ${color}33`:'none',textAlign:'center',userSelect:'none'}}>
+                <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8}}>
+                  <span style={{fontSize:'.6rem',color:'rgba(255,255,255,.2)',letterSpacing:'1px'}}>{String(s.id).padStart(2,'0')}</span>
+                  <span style={{fontSize:'.55rem',letterSpacing:'2px',color,background:`${color}18`,border:`1px solid ${color}44`,borderRadius:4,padding:'2px 6px',textTransform:'uppercase'}}>{s.difficulty}</span>
+                </div>
+                <div style={{fontSize:'.9rem',fontWeight:700,color:sel?'#fff':'rgba(255,255,255,.75)',marginBottom:3,letterSpacing:'1px'}}>{s.name}</div>
+                <div style={{fontSize:'.65rem',color:'rgba(255,255,255,.35)',marginBottom:10}}>{s.artist}</div>
+                <div style={{display:'flex',gap:3,justifyContent:'center',marginBottom:8}}>
+                  {Array.from({length:10}).map((_,j)=>(
+                    <div key={j} style={{width:8,height:6,borderRadius:2,background:j<bars?color:'rgba(255,255,255,.08)',boxShadow:j<bars?`0 0 3px ${color}99`:'none',transition:'background .2s'}}/>
+                  ))}
+                </div>
+                <div style={{fontSize:'.6rem',color:'rgba(255,255,255,.25)',letterSpacing:'1px'}}>{s.bpm} BPM · {s.notes.length} NOTES</div>
+              </div>
+            );
+          })}
+        </div>
+        <div style={{display:'flex',alignItems:'center',gap:16,padding:'12px 18px',background:'rgba(255,255,255,.03)',borderRadius:10,border:'1px solid rgba(255,255,255,.06)',marginBottom:'1.5rem'}}>
+          <div style={{fontSize:'1.5rem',fontWeight:900,color:DIFFICULTY_COLORS[stage.difficulty],textShadow:`0 0 12px ${DIFFICULTY_COLORS[stage.difficulty]}88`,minWidth:36,textAlign:'center'}}>{stage.id}</div>
+          <div style={{flex:1}}>
+            <div style={{fontSize:'1rem',fontWeight:700,color:'#fff'}}>{stage.name}</div>
+            <div style={{fontSize:'.75rem',color:'rgba(255,255,255,.35)'}}>{stage.artist} · {stage.bpm} BPM · {Math.round(stage.durationMs/1000)}s · {stage.notes.length} notes</div>
+          </div>
+          <div style={{textAlign:'right'}}>
+            <div style={{fontSize:'.75rem',letterSpacing:'3px',color:DIFFICULTY_COLORS[stage.difficulty],textTransform:'uppercase',fontWeight:700}}>{stage.difficulty}</div>
+            <div style={{fontSize:'.8rem',color:DIFFICULTY_COLORS[stage.difficulty],opacity:.7,letterSpacing:'2px',marginTop:2}}>{'★'.repeat(DIFFICULTY_BARS[stage.difficulty]/2.5|0+1)}{'☆'.repeat(4-((DIFFICULTY_BARS[stage.difficulty]/2.5|0)+1))}</div>
+          </div>
+        </div>
+        <div style={{display:'flex',gap:12,justifyContent:'center'}}>
+          <button className="neon-btn secondary" onClick={onBack}>BACK</button>
+          <button className="neon-btn" onClick={()=>onSelect(stage)}>START TRACK</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── ResultScreen ─────────────────────────────────────────────────────────────
+function getRank(score, total) {
+  const pct = score / (total * 1000 * 4);
+  if (pct>=.95) return {label:'S',color:'#ffe200'};
+  if (pct>=.85) return {label:'A',color:'#00f0ff'};
+  if (pct>=.7)  return {label:'B',color:'#00ff88'};
+  if (pct>=.5)  return {label:'C',color:'#ff9900'};
+  return {label:'D',color:'#ff4444'};
+}
+function getAccuracy(j, total) {
+  return (((j.perfect*100+j.great*70+j.good*40)/(total*100))*100).toFixed(2);
+}
+function StatCard({label,value,color}) {
+  return <div style={{background:'rgba(255,255,255,.04)',border:'1px solid rgba(255,255,255,.08)',borderRadius:10,padding:'14px 12px'}}>
+    <div style={{fontSize:'.65rem',letterSpacing:'3px',color:'rgba(255,255,255,.35)',marginBottom:6,textTransform:'uppercase'}}>{label}</div>
+    <div style={{fontSize:'1.5rem',fontWeight:700,color,textShadow:`0 0 10px ${color}66`}}>{value}</div>
+  </div>;
+}
+function JudgeRow({label,count,color}) {
+  return <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'6px 0',borderBottom:'1px solid rgba(255,255,255,.05)'}}>
+    <span style={{fontSize:'.8rem',letterSpacing:'2px',color:'rgba(255,255,255,.5)',textTransform:'uppercase'}}>{label}</span>
+    <span style={{fontSize:'1rem',fontWeight:700,color,textShadow:`0 0 8px ${color}88`}}>{count}</span>
+  </div>;
+}
+function ResultScreen({ result, onRetry, onBack }) {
+  const rank = getRank(result.score, result.totalNotes);
+  const accuracy = getAccuracy(result.judgments, result.totalNotes);
+  const j = result.judgments;
+  return (
+    <div className="screen scan-effect" style={{background:'radial-gradient(ellipse at center,#1a1a3a 0%,#05050f 100%)'}}>
+      <div style={{animation:'fade-in .5s ease',width:'100%',maxWidth:480,padding:'0 24px',textAlign:'center'}}>
+        <div style={{fontSize:'.8rem',letterSpacing:'6px',color:'rgba(0,240,255,.5)',marginBottom:'.5rem',textTransform:'uppercase'}}>STAGE RESULT</div>
+        <div style={{fontSize:'1.3rem',fontWeight:700,color:'#fff',marginBottom:'.25rem'}}>{result.stage.name}</div>
+        <div style={{fontSize:'.8rem',color:'rgba(255,255,255,.3)',marginBottom:'2rem'}}>{result.stage.artist}</div>
+        <div style={{display:'inline-flex',alignItems:'center',justifyContent:'center',width:100,height:100,borderRadius:'50%',border:`3px solid ${rank.color}`,boxShadow:`0 0 30px ${rank.color}66`,marginBottom:'2rem',animation:'slide-in-up .5s ease .2s both'}}>
+          <span style={{fontSize:'4rem',fontWeight:900,color:rank.color,textShadow:`0 0 20px ${rank.color}`}}>{rank.label}</span>
+        </div>
+        <div style={{fontSize:'2.5rem',fontWeight:900,color:'#ff007f',fontFamily:'monospace',letterSpacing:'3px',textShadow:'0 0 20px rgba(255,0,127,.5)',marginBottom:'.25rem',animation:'slide-in-up .5s ease .3s both'}}>{String(result.score).padStart(8,'0')}</div>
+        <div style={{fontSize:'.7rem',color:'rgba(255,255,255,.3)',letterSpacing:'3px',marginBottom:'2rem'}}>TOTAL SCORE</div>
+        <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12,marginBottom:'1.5rem',animation:'slide-in-up .5s ease .4s both'}}>
+          <StatCard label="MAX COMBO" value={String(result.maxCombo)} color="#00f0ff"/>
+          <StatCard label="ACCURACY" value={`${accuracy}%`} color="#00ff88"/>
+        </div>
+        <div style={{background:'rgba(255,255,255,.04)',border:'1px solid rgba(255,255,255,.08)',borderRadius:12,padding:'16px 20px',marginBottom:'2rem',animation:'slide-in-up .5s ease .5s both'}}>
+          <JudgeRow label="PERFECT" count={j.perfect} color="#ffe200"/>
+          <JudgeRow label="GREAT"   count={j.great}   color="#00f0ff"/>
+          <JudgeRow label="GOOD"    count={j.good}    color="#00ff88"/>
+          <JudgeRow label="MISS"    count={j.miss}    color="#ff4444"/>
+        </div>
+        <div style={{display:'flex',gap:12,justifyContent:'center',animation:'slide-in-up .5s ease .6s both'}}>
+          <button className="neon-btn secondary" onClick={onBack}>STAGE SELECT</button>
+          <button className="neon-btn" onClick={onRetry}>RETRY</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── SettingsScreen ───────────────────────────────────────────────────────────
+const LANE_LABELS = ['LANE 1','LANE 2','LANE 3','LANE 4'];
+const PRESET_INFO = {
+  lenient:  {label:'LENIENT',  desc:'Forgiving windows — great for beginners'},
+  standard: {label:'STANDARD', desc:'Balanced — recommended for most players'},
+  strict:   {label:'STRICT',   desc:'Tight windows — for precision players'},
+};
+const FORBIDDEN_KEYS = new Set(['Escape','F1','F2','F3','F4','F5','F12','Tab']);
+
+function SettingsScreen({ initial, onBack }) {
+  const [settings, setSettings] = useState({...initial});
+  const [rebinding, setRebinding] = useState(null);
+  const [conflict, setConflict] = useState('');
+
+  const handleKeyDown = useCallback((e) => {
+    if (rebinding === null) return;
+    e.preventDefault();
+    if (e.key==='Escape') { setRebinding(null); return; }
+    if (FORBIDDEN_KEYS.has(e.key)) return;
+    const key = e.key.toLowerCase();
+    const existingIdx = settings.keyBinds.indexOf(key);
+    if (existingIdx !== -1 && existingIdx !== rebinding) {
+      setConflict(`"${key.toUpperCase()}" is already bound to ${LANE_LABELS[existingIdx]}`);
+      setRebinding(null); return;
+    }
+    const newBinds = [...settings.keyBinds];
+    newBinds[rebinding] = key;
+    setSettings(s=>({...s, keyBinds:newBinds}));
+    setConflict(''); setRebinding(null);
+  }, [rebinding, settings.keyBinds]);
+
+  useEffect(()=>{ window.addEventListener('keydown',handleKeyDown); return ()=>window.removeEventListener('keydown',handleKeyDown); },[handleKeyDown]);
+
+  const preset = settings.judgePreset;
+  const windows = JUDGE_PRESETS[preset];
+  const PRESET_COLORS = {lenient:'#00ff88',standard:'#00f0ff',strict:'#ff9900'};
+
+  return (
+    <div className="screen scan-effect" style={{background:'radial-gradient(ellipse at center,#1a1a3a 0%,#05050f 100%)'}}>
+      {rebinding!==null && <div style={{position:'absolute',inset:0,zIndex:0}} onClick={()=>setRebinding(null)}/>}
+      <div style={{width:'100%',maxWidth:560,padding:'0 24px',animation:'fade-in .3s ease',position:'relative',zIndex:1}}>
+        <div style={{textAlign:'center',fontSize:'1rem',letterSpacing:'6px',color:'rgba(0,240,255,.6)',marginBottom:'2rem',textTransform:'uppercase'}}>SETTINGS</div>
+
+        {/* Key Bindings */}
+        <div style={{marginBottom:'1.5rem'}}>
+          <div style={{fontSize:'.65rem',letterSpacing:'4px',color:'rgba(0,240,255,.45)',marginBottom:'.75rem',textTransform:'uppercase',borderBottom:'1px solid rgba(0,240,255,.1)',paddingBottom:'.4rem'}}>KEY BINDINGS</div>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:10,marginBottom:10}}>
+            {settings.keyBinds.map((key,i)=>{
+              const isR=rebinding===i;
+              return <div key={i} style={{textAlign:'center'}}>
+                <div style={{fontSize:'.6rem',letterSpacing:'2px',color:'rgba(255,255,255,.3)',marginBottom:6,textTransform:'uppercase'}}>{LANE_LABELS[i]}</div>
+                <button onClick={()=>{setRebinding(i);setConflict('');}} style={{width:'100%',padding:'12px 0',background:isR?'rgba(0,240,255,.15)':'rgba(255,255,255,.06)',border:`2px solid ${isR?'#00f0ff':'rgba(255,255,255,.12)'}`,borderRadius:8,color:isR?'#00f0ff':'#fff',fontSize:isR?'.65rem':'1.4rem',fontWeight:700,letterSpacing:isR?'1px':'0',cursor:'pointer',transition:'all .15s',textTransform:'uppercase',boxShadow:isR?'0 0 14px rgba(0,240,255,.4)':'none'}}>
+                  {isR?'PRESS KEY':key}
+                </button>
+              </div>;
+            })}
+          </div>
+          {conflict && <div style={{fontSize:'.75rem',color:'#ff4444',textAlign:'center',padding:'6px',background:'rgba(255,68,68,.1)',borderRadius:6,border:'1px solid rgba(255,68,68,.3)'}}>⚠ {conflict}</div>}
+          {rebinding!==null && <div style={{fontSize:'.7rem',color:'rgba(255,255,255,.3)',textAlign:'center',marginTop:6,letterSpacing:'1px'}}>Press any key to bind · ESC to cancel</div>}
+        </div>
+
+        {/* Timing Offset */}
+        <div style={{marginBottom:'1.5rem'}}>
+          <div style={{fontSize:'.65rem',letterSpacing:'4px',color:'rgba(0,240,255,.45)',marginBottom:'.75rem',textTransform:'uppercase',borderBottom:'1px solid rgba(0,240,255,.1)',paddingBottom:'.4rem'}}>TIMING OFFSET</div>
+          <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:10}}>
+            <span style={{fontSize:'.75rem',color:'rgba(255,255,255,.4)'}}>Shift hit windows to match your display lag</span>
+            <span style={{fontSize:'1rem',fontWeight:700,color:settings.timingOffset===0?'#fff':settings.timingOffset<0?'#00ff88':'#ff9900',fontFamily:'monospace',minWidth:70,textAlign:'right'}}>{settings.timingOffset>0?'+':''}{settings.timingOffset} ms</span>
+          </div>
+          <input type="range" min={-100} max={100} step={5} value={settings.timingOffset} onChange={e=>setSettings(s=>({...s,timingOffset:Number(e.target.value)}))} style={{width:'100%',accentColor:'#00f0ff',cursor:'pointer'}}/>
+          <div style={{display:'flex',justifyContent:'space-between',fontSize:'.65rem',color:'rgba(255,255,255,.2)',marginTop:4}}>
+            <span>-100 ms (hit earlier)</span>
+            <span style={{cursor:'pointer',color:'rgba(0,240,255,.5)'}} onClick={()=>setSettings(s=>({...s,timingOffset:0}))}>RESET</span>
+            <span>+100 ms (hit later)</span>
+          </div>
+        </div>
+
+        {/* Judgment Preset */}
+        <div style={{marginBottom:'1.5rem'}}>
+          <div style={{fontSize:'.65rem',letterSpacing:'4px',color:'rgba(0,240,255,.45)',marginBottom:'.75rem',textTransform:'uppercase',borderBottom:'1px solid rgba(0,240,255,.1)',paddingBottom:'.4rem'}}>JUDGMENT WINDOWS</div>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:10,marginBottom:12}}>
+            {Object.keys(PRESET_INFO).map(p=>{
+              const isA=preset===p, c=PRESET_COLORS[p];
+              return <button key={p} onClick={()=>setSettings(s=>({...s,judgePreset:p}))} style={{padding:'12px 8px',background:isA?`${c}18`:'rgba(255,255,255,.04)',border:`2px solid ${isA?c:'rgba(255,255,255,.1)'}`,borderRadius:10,color:isA?c:'rgba(255,255,255,.5)',fontSize:'.75rem',fontWeight:700,letterSpacing:'2px',cursor:'pointer',transition:'all .15s',boxShadow:isA?`0 0 12px ${c}33`:'none'}}>{PRESET_INFO[p].label}</button>;
+            })}
+          </div>
+          <div style={{fontSize:'.7rem',color:'rgba(255,255,255,.35)',textAlign:'center',marginBottom:12}}>{PRESET_INFO[preset].desc}</div>
+          <div style={{display:'flex',gap:8}}>
+            {[['PERFECT',windows.perfect,'#ffe200'],['GREAT',windows.great,'#00f0ff'],['GOOD',windows.good,'#00ff88']].map(([label,ms,color])=>(
+              <div key={label} style={{flex:1,background:'rgba(255,255,255,.04)',border:'1px solid rgba(255,255,255,.08)',borderRadius:8,padding:'8px 4px',textAlign:'center'}}>
+                <div style={{fontSize:'.6rem',letterSpacing:'2px',color,marginBottom:4}}>{label}</div>
+                <div style={{fontSize:'1rem',fontWeight:700,color:'#fff',fontFamily:'monospace'}}>±{ms}ms</div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div style={{display:'flex',gap:10,justifyContent:'center',marginTop:'1.5rem'}}>
+          <button className="neon-btn secondary" onClick={()=>onBack(initial)}>CANCEL</button>
+          <button onClick={()=>{setSettings({...DEFAULT_SETTINGS});setConflict('');setRebinding(null);}} style={{background:'rgba(255,255,255,.05)',border:'1px solid rgba(255,255,255,.15)',color:'rgba(255,255,255,.4)',borderRadius:30,padding:'10px 24px',fontSize:'.85rem',fontWeight:700,letterSpacing:'2px',cursor:'pointer'}}>RESET</button>
+          <button className="neon-btn" onClick={()=>{saveSettings(settings);onBack(settings);}}>SAVE</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── GameScreen ───────────────────────────────────────────────────────────────
+function PauseMenuBtn({icon,label,color,onClick}) {
+  return (
+    <button onClick={onClick} style={{display:'flex',alignItems:'center',gap:12,background:'rgba(255,255,255,.05)',border:`1px solid ${color}44`,color:'#fff',borderRadius:10,padding:'12px 32px',fontSize:'1rem',fontWeight:700,letterSpacing:'3px',cursor:'pointer',width:200,justifyContent:'flex-start',transition:'all .15s'}}
+      onMouseEnter={e=>{e.currentTarget.style.background=`${color}18`;e.currentTarget.style.borderColor=color;}}
+      onMouseLeave={e=>{e.currentTarget.style.background='rgba(255,255,255,.05)';e.currentTarget.style.borderColor=`${color}44`;}}>
+      <span style={{color,fontSize:'1.2rem'}}>{icon}</span> {label}
+    </button>
+  );
+}
+
+function GameScreen({ stage, settings, onComplete, onRestart, onExit }) {
+  const canvasRef = useRef(null);
+  const overlayRef = useRef(null);
+  const [countdownPhase, setCountdownPhase] = useState(3);
+  const [showGo, setShowGo] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
+  const isPausedRef = useRef(false);
+  const gameRef = useRef({
+    notes:[], chartIndex:0, score:0, combo:0, maxCombo:0,
+    judgments:{perfect:0,great:0,good:0,miss:0},
+    startTime:0, elapsed:0, finished:false,
+    keyActive:[false,false,false,false],
+    noteIdCounter:0, pausedAt:0, totalPausedMs:0,
+  });
+  const rafRef = useRef(0);
+  const judgeTimerRef = useRef(null);
+  const windows = JUDGE_PRESETS[settings.judgePreset];
+
+  useEffect(()=>{
+    if (countdownPhase<=0) return;
+    const t=setTimeout(()=>{
+      setCountdownPhase(p=>{
+        if (p===1) { setShowGo(true); setTimeout(()=>setShowGo(false),600); }
+        return p-1;
+      });
+    },1000);
+    return ()=>clearTimeout(t);
+  },[countdownPhase]);
+
+  const updateHUD = useCallback(()=>{
+    const g=gameRef.current, overlay=overlayRef.current;
+    if (!overlay) return;
+    const scoreEl=overlay.querySelector('#hud-score');
+    const comboEl=overlay.querySelector('#hud-combo');
+    const maxEl=overlay.querySelector('#hud-max-combo');
+    if (scoreEl) scoreEl.textContent=String(g.score).padStart(8,'0');
+    if (comboEl) comboEl.textContent=String(g.combo);
+    if (maxEl) maxEl.textContent=String(g.maxCombo);
+    const comboBox=overlay.querySelector('#combo-box');
+    if (comboBox) comboBox.style.display=g.combo>=4?'block':'none';
+    for (let i=0;i<LANE_COUNT;i++) {
+      const k=overlay.querySelector(`#key-${i}`);
+      if (k) k.style.background=g.keyActive[i]?'linear-gradient(to top,rgba(0,240,255,.5),rgba(0,240,255,.1))':'rgba(0,0,0,.4)';
+    }
+  },[]);
+
+  const showJudgment = useCallback((type)=>{
+    const overlay=overlayRef.current; if (!overlay||!type) return;
+    const el=overlay.querySelector('#judge-text'); if (!el) return;
+    el.textContent=type; el.style.color=JUDGMENT_COLORS[type]||'#fff';
+    el.style.animation='none'; void el.offsetWidth; el.style.animation='judge-pop .5s ease forwards';
+    if (judgeTimerRef.current) clearTimeout(judgeTimerRef.current);
+    judgeTimerRef.current=setTimeout(()=>{el.textContent='';},500);
+  },[]);
+
+  const drawFrame = useCallback((canvas, timestamp)=>{
+    if (isPausedRef.current) return;
+    const g=gameRef.current;
+    if (g.startTime===0) g.startTime=timestamp;
+    const elapsed=timestamp-g.startTime-g.totalPausedMs;
+    g.elapsed=elapsed;
+    const ctx=canvas.getContext('2d');
+    const H=canvas.height, playH=H-KEY_AREA_H, judgeY=playH*JUDGMENT_Y_RATIO;
+    ctx.clearRect(0,0,CANVAS_W,H);
+    const bgGrad=ctx.createLinearGradient(0,0,0,H);
+    bgGrad.addColorStop(0,'#020210'); bgGrad.addColorStop(1,'#060618');
+    ctx.fillStyle=bgGrad; ctx.fillRect(0,0,CANVAS_W,H);
+    ctx.strokeStyle='rgba(255,255,255,.08)'; ctx.lineWidth=1;
+    for (let i=1;i<LANE_COUNT;i++) { ctx.beginPath();ctx.moveTo(i*LANE_W,0);ctx.lineTo(i*LANE_W,playH);ctx.stroke(); }
+    for (let i=0;i<LANE_COUNT;i++) {
+      if (g.keyActive[i]) {
+        const bg=ctx.createLinearGradient(0,judgeY,0,0);
+        bg.addColorStop(0,'rgba(255,0,127,.25)'); bg.addColorStop(1,'rgba(255,0,127,0)');
+        ctx.fillStyle=bg; ctx.fillRect(i*LANE_W,0,LANE_W,judgeY);
+      }
+    }
+    while (g.chartIndex<stage.notes.length && stage.notes[g.chartIndex].time-elapsed<=NOTE_FALL_MS) {
+      const nd=stage.notes[g.chartIndex];
+      g.notes.push({id:g.noteIdCounter++,lane:nd.lane,time:nd.time,hit:false,missed:false});
+      g.chartIndex++;
+    }
+    for (const note of g.notes) {
+      if (!note.hit&&!note.missed) {
+        if (elapsed+settings.timingOffset>note.time+windows.good) {
+          note.missed=true; g.combo=0; g.judgments.miss++; showJudgment('MISS'); updateHUD();
+        }
+      }
+    }
+    for (const note of g.notes) {
+      if (note.hit||note.missed) continue;
+      const progress=(elapsed-(note.time-NOTE_FALL_MS))/NOTE_FALL_MS;
+      const y=progress*judgeY-NOTE_H;
+      if (y>judgeY+20) continue;
+      const x=note.lane*LANE_W+NOTE_GAP, w=LANE_W-NOTE_GAP*2, color=LANE_COLORS[note.lane];
+      ctx.shadowColor=color; ctx.shadowBlur=10;
+      const ng=ctx.createLinearGradient(x,y,x,y+NOTE_H);
+      ng.addColorStop(0,color); ng.addColorStop(1,color==='#ffffff'?'rgba(200,200,255,.6)':'rgba(0,200,220,.6)');
+      ctx.fillStyle=ng; ctx.beginPath(); ctx.roundRect(x,y,w,NOTE_H,3); ctx.fill();
+      ctx.shadowBlur=0; ctx.fillStyle='rgba(255,255,255,.8)'; ctx.fillRect(x,y,w,2);
+    }
+    ctx.shadowBlur=0;
+    const lg=ctx.createLinearGradient(0,0,CANVAS_W,0);
+    lg.addColorStop(0,'transparent'); lg.addColorStop(.2,'#ff007f'); lg.addColorStop(.5,'#00f0ff'); lg.addColorStop(.8,'#ff007f'); lg.addColorStop(1,'transparent');
+    ctx.fillStyle=lg; ctx.shadowColor='#ff007f'; ctx.shadowBlur=12; ctx.fillRect(0,judgeY,CANVAS_W,5); ctx.shadowBlur=0;
+    const kg=ctx.createLinearGradient(0,playH,0,H);
+    kg.addColorStop(0,'#050515'); kg.addColorStop(1,'#101030');
+    ctx.fillStyle=kg; ctx.fillRect(0,playH,CANVAS_W,KEY_AREA_H);
+    ctx.fillStyle='rgba(255,255,255,.15)'; ctx.fillRect(0,playH,CANVAS_W,2);
+    for (let i=0;i<LANE_COUNT;i++) {
+      const kx=i*LANE_W, ky=playH, active=g.keyActive[i];
+      if (active) { const ag=ctx.createLinearGradient(kx,ky+KEY_AREA_H,kx,ky); ag.addColorStop(0,'rgba(0,240,255,.35)'); ag.addColorStop(1,'rgba(0,240,255,.05)'); ctx.fillStyle=ag; ctx.fillRect(kx,ky,LANE_W,KEY_AREA_H); }
+      ctx.font=`bold ${KEY_AREA_H*.38}px "Segoe UI",sans-serif`; ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.fillStyle=active?'#fff':'#555';
+      if (active) { ctx.shadowColor='#00f0ff'; ctx.shadowBlur=15; }
+      ctx.fillText(settings.keyBinds[i].toUpperCase(),kx+LANE_W/2,ky+KEY_AREA_H/2); ctx.shadowBlur=0;
+      if (i<LANE_COUNT-1) { ctx.strokeStyle='rgba(255,255,255,.1)'; ctx.lineWidth=1; ctx.beginPath(); ctx.moveTo((i+1)*LANE_W,playH); ctx.lineTo((i+1)*LANE_W,H); ctx.stroke(); }
+    }
+    g.notes=g.notes.filter(n=>{
+      if (n.hit) return false;
+      if (n.missed) return (elapsed-(n.time-NOTE_FALL_MS))/NOTE_FALL_MS<1.3;
+      return true;
+    });
+    const prog=Math.min(elapsed/stage.durationMs,1);
+    ctx.fillStyle='rgba(255,255,255,.05)'; ctx.fillRect(0,0,CANVAS_W,3);
+    const pg=ctx.createLinearGradient(0,0,CANVAS_W*prog,0); pg.addColorStop(0,'#ff007f'); pg.addColorStop(1,'#00f0ff');
+    ctx.fillStyle=pg; ctx.fillRect(0,0,CANVAS_W*prog,3);
+    updateHUD();
+    if (elapsed>=stage.durationMs+2000&&!g.finished) {
+      g.finished=true;
+      setTimeout(()=>onComplete({stage,score:g.score,maxCombo:g.maxCombo,judgments:{...g.judgments},totalNotes:stage.notes.length}),500);
+      return;
+    }
+    rafRef.current=requestAnimationFrame(ts=>drawFrame(canvas,ts));
+  },[stage,settings,windows,showJudgment,updateHUD,onComplete]);
+
+  const togglePause = useCallback(()=>{
+    const g=gameRef.current;
+    if (g.finished||countdownPhase>0) return;
+    const canvas=canvasRef.current;
+    if (!isPausedRef.current) {
+      isPausedRef.current=true; setIsPaused(true);
+      cancelAnimationFrame(rafRef.current); g.pausedAt=performance.now(); g.keyActive=[false,false,false,false]; updateHUD();
+    } else {
+      g.totalPausedMs+=performance.now()-g.pausedAt;
+      isPausedRef.current=false; setIsPaused(false);
+      if (canvas) rafRef.current=requestAnimationFrame(ts=>drawFrame(canvas,ts));
+    }
+  },[countdownPhase,drawFrame,updateHUD]);
+
+  const handleKey = useCallback((lane, isDown)=>{
+    const g=gameRef.current;
+    if (g.finished||isPausedRef.current||countdownPhase>0) return;
+    g.keyActive[lane]=isDown;
+    if (!isDown) { updateHUD(); return; }
+    let bestNote=null, bestDiff=Infinity;
+    for (const note of g.notes) {
+      if (note.hit||note.missed||note.lane!==lane) continue;
+      const diff=Math.abs(g.elapsed+settings.timingOffset-note.time);
+      if (diff<bestDiff&&diff<=windows.good) { bestDiff=diff; bestNote=note; }
+    }
+    let judgment='';
+    if (bestNote) {
+      bestNote.hit=true;
+      if (bestDiff<=windows.perfect) { judgment='PERFECT'; g.judgments.perfect++; }
+      else if (bestDiff<=windows.great) { judgment='GREAT'; g.judgments.great++; }
+      else { judgment='GOOD'; g.judgments.good++; }
+      g.combo++; if (g.combo>g.maxCombo) g.maxCombo=g.combo;
+      g.score+=JUDGMENT_SCORES[judgment]*Math.min(Math.floor(g.combo/10)+1,4);
+    }
+    if (judgment) showJudgment(judgment);
+    updateHUD();
+  },[countdownPhase,settings,windows,showJudgment,updateHUD]);
+
+  useEffect(()=>{
+    if (countdownPhase!==0) return;
+    const canvas=canvasRef.current; if (!canvas) return;
+    const onKD=(e)=>{ if (e.key==='Escape'){togglePause();return;} const idx=settings.keyBinds.indexOf(e.key.toLowerCase()); if (idx!==-1&&!e.repeat) handleKey(idx,true); if (settings.keyBinds.includes(e.key.toLowerCase())) e.preventDefault(); };
+    const onKU=(e)=>{ const idx=settings.keyBinds.indexOf(e.key.toLowerCase()); if (idx!==-1) handleKey(idx,false); };
+    window.addEventListener('keydown',onKD); window.addEventListener('keyup',onKU);
+    rafRef.current=requestAnimationFrame(ts=>drawFrame(canvas,ts));
+    return ()=>{ window.removeEventListener('keydown',onKD); window.removeEventListener('keyup',onKU); cancelAnimationFrame(rafRef.current); if (judgeTimerRef.current) clearTimeout(judgeTimerRef.current); };
+  },[countdownPhase,handleKey,drawFrame,togglePause,settings.keyBinds]);
+
+  useEffect(()=>{
+    const canvas=canvasRef.current; if (!canvas) return;
+    const resize=()=>{canvas.height=canvas.offsetHeight;}; resize();
+    window.addEventListener('resize',resize); return ()=>window.removeEventListener('resize',resize);
+  },[]);
+
+  const countdownVisible=countdownPhase>0||showGo;
+  const countdownText=showGo?'GO!':String(countdownPhase);
+  const countdownColor=showGo?'#00ff88':countdownPhase===1?'#ff007f':countdownPhase===2?'#ff9900':'#00f0ff';
+
+  return (
+    <div className="screen" style={{background:'#020208',flexDirection:'row',alignItems:'stretch'}}>
+      {/* Left HUD */}
+      <div style={{flex:1,padding:'24px 20px',display:'flex',flexDirection:'column',gap:8,minWidth:0}}>
+        <div style={{fontSize:'.7rem',letterSpacing:'2px',color:'rgba(255,255,255,.3)',textTransform:'uppercase'}}>STAGE</div>
+        <div style={{fontSize:'1rem',fontWeight:700,color:'#00f0ff',marginBottom:8}}>{stage.name}</div>
+        <div style={{fontSize:'.7rem',letterSpacing:'2px',color:'rgba(255,255,255,.3)',textTransform:'uppercase'}}>SCORE</div>
+        <div style={{fontSize:'1.3rem',fontWeight:700,color:'#ff007f',fontFamily:'monospace'}}><span id="hud-score">00000000</span></div>
+        <div style={{fontSize:'.7rem',letterSpacing:'2px',color:'rgba(255,255,255,.3)',marginTop:8,textTransform:'uppercase'}}>MAX COMBO</div>
+        <div style={{fontSize:'1rem',fontWeight:700,color:'#fff'}}><span id="hud-max-combo">0</span></div>
+        <div style={{marginTop:'auto'}}>
+          <button onClick={togglePause} disabled={countdownPhase>0} style={{background:'rgba(255,255,255,.06)',border:'1px solid rgba(255,255,255,.15)',color:countdownPhase>0?'rgba(255,255,255,.2)':'rgba(255,255,255,.5)',borderRadius:8,padding:'8px 14px',fontSize:'.75rem',letterSpacing:'2px',cursor:countdownPhase>0?'default':'pointer',width:'100%'}}>⏸ PAUSE</button>
+          <div style={{marginTop:6,fontSize:'.6rem',color:'rgba(255,255,255,.15)',textAlign:'center',letterSpacing:'1px'}}>ESC</div>
+        </div>
+      </div>
+      {/* Play field */}
+      <div style={{position:'relative',width:CANVAS_W,flexShrink:0,borderLeft:'3px double #00f0ff',borderRight:'3px double #00f0ff',boxShadow:'0 0 30px rgba(0,240,255,.15)'}}>
+        <canvas ref={canvasRef} width={CANVAS_W} style={{width:CANVAS_W,height:'100%',display:'block'}}/>
+        <div ref={overlayRef} style={{position:'absolute',inset:0,pointerEvents:'none'}}>
+          <span id="hud-score" style={{display:'none'}}/>
+          <span id="hud-max-combo" style={{display:'none'}}/>
+          <div id="combo-box" style={{position:'absolute',bottom:`calc(${KEY_AREA_H}px + 140px)`,width:'100%',textAlign:'center',display:'none'}}>
+            <div id="hud-combo" style={{fontSize:'3rem',fontWeight:900,color:'#fff',textShadow:'0 0 20px #00f0ff',lineHeight:1}}>0</div>
+            <div style={{fontSize:'.7rem',letterSpacing:'4px',color:'#00f0ff',marginTop:4}}>COMBO</div>
+          </div>
+          <div id="judge-text" style={{position:'absolute',bottom:`calc(${KEY_AREA_H}px + 70px)`,width:'100%',textAlign:'center',fontSize:'1.6rem',fontWeight:900,fontStyle:'italic',letterSpacing:'2px'}}/>
+          <div style={{position:'absolute',bottom:0,width:'100%',height:KEY_AREA_H,display:'flex',pointerEvents:'auto'}}>
+            {settings.keyBinds.map((_,i)=>(
+              <div key={i} id={`key-${i}`} style={{flex:1,background:'transparent',transition:'background .05s',cursor:'pointer',borderRight:i<3?'1px solid rgba(255,255,255,.08)':'none'}}
+                onPointerDown={()=>handleKey(i,true)} onPointerUp={()=>handleKey(i,false)} onPointerLeave={()=>handleKey(i,false)}/>
+            ))}
+          </div>
+        </div>
+        {/* Countdown */}
+        {countdownVisible && (
+          <div style={{position:'absolute',inset:0,background:'rgba(2,2,16,.75)',backdropFilter:'blur(2px)',display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',zIndex:40}}>
+            <div style={{fontSize:'.75rem',letterSpacing:'5px',color:'rgba(255,255,255,.3)',marginBottom:16,textTransform:'uppercase'}}>{stage.name}</div>
+            <div key={countdownText} style={{fontSize:showGo?'4rem':'7rem',fontWeight:900,color:countdownColor,textShadow:`0 0 40px ${countdownColor},0 0 80px ${countdownColor}55`,lineHeight:1,animation:'judge-pop .4s ease forwards',letterSpacing:showGo?'6px':'0'}}>{countdownText}</div>
+            {!showGo && <div style={{marginTop:20,display:'flex',gap:10}}>
+              {[3,2,1].map(n=><div key={n} style={{width:10,height:10,borderRadius:'50%',background:n>=countdownPhase?countdownColor:'rgba(255,255,255,.15)',boxShadow:n>=countdownPhase?`0 0 6px ${countdownColor}`:'none',transition:'all .3s'}}/>)}
+            </div>}
+          </div>
+        )}
+        {/* Pause overlay */}
+        {isPaused && (
+          <div style={{position:'absolute',inset:0,background:'rgba(2,2,16,.88)',backdropFilter:'blur(4px)',display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',gap:16,zIndex:50,animation:'fade-in .15s ease'}}>
+            <div style={{fontSize:'.75rem',letterSpacing:'6px',color:'rgba(0,240,255,.5)',marginBottom:8,textTransform:'uppercase'}}>PAUSED</div>
+            <PauseMenuBtn icon="▶" label="RESUME"  color="#00f0ff" onClick={togglePause}/>
+            <PauseMenuBtn icon="↺" label="RESTART" color="#00ff88" onClick={onRestart}/>
+            <PauseMenuBtn icon="✕" label="EXIT"    color="#ff007f" onClick={onExit}/>
+            <div style={{marginTop:8,fontSize:'.65rem',color:'rgba(255,255,255,.2)',letterSpacing:'2px'}}>ESC TO RESUME</div>
+          </div>
+        )}
+      </div>
+      {/* Right HUD */}
+      <div style={{flex:1,padding:'24px 20px',display:'flex',flexDirection:'column',gap:8,alignItems:'flex-end',minWidth:0}}>
+        <div style={{fontSize:'.7rem',letterSpacing:'2px',color:'rgba(255,255,255,.3)',textTransform:'uppercase'}}>BPM</div>
+        <div style={{fontSize:'1rem',fontWeight:700,color:'#fff'}}>{stage.bpm}</div>
+        <div style={{fontSize:'.7rem',letterSpacing:'2px',color:'rgba(255,255,255,.3)',marginTop:8,textTransform:'uppercase'}}>NOTES</div>
+        <div style={{fontSize:'1rem',fontWeight:700,color:'#fff'}}>{stage.notes.length}</div>
+        <div style={{marginTop:8,fontSize:'.7rem',letterSpacing:'2px',color:'rgba(255,255,255,.3)',textTransform:'uppercase'}}>KEYS</div>
+        <div style={{fontSize:'.85rem',fontWeight:700,color:'rgba(0,240,255,.7)',letterSpacing:'3px'}}>{settings.keyBinds.map(k=>k.toUpperCase()).join('·')}</div>
+        <div style={{marginTop:'auto',fontSize:'.6rem',color:'rgba(255,255,255,.15)',textAlign:'right',lineHeight:2}}>{settings.judgePreset.toUpperCase()}</div>
+      </div>
+    </div>
+  );
+}
+
+// ─── App ──────────────────────────────────────────────────────────────────────
+function App() {
+  const [screen, setScreen] = useState('menu');
+  const [selectedStage, setSelectedStage] = useState(null);
+  const [gameResult, setGameResult] = useState(null);
+  const [gameKey, setGameKey] = useState(0);
+  const [settings, setSettings] = useState(loadSettings);
+
+  const handleStageSelect = useCallback((stage)=>{ setSelectedStage(stage); setGameKey(k=>k+1); setScreen('game'); },[]);
+  const handleGameComplete = useCallback((result)=>{ setGameResult(result); setScreen('result'); },[]);
+  const handleRetry = useCallback(()=>{ if (selectedStage) { setGameKey(k=>k+1); setScreen('game'); } },[selectedStage]);
+  const handleSettingsSave = useCallback((saved)=>{ setSettings(saved); setScreen('menu'); },[]);
+
+  return (
+    <div style={{position:'relative',width:'100%',height:'100%',overflow:'hidden'}}>
+      {screen==='menu'         && <MenuScreen onStart={()=>setScreen('stage-select')} onSettings={()=>setScreen('settings')}/>}
+      {screen==='settings'     && <SettingsScreen initial={settings} onBack={handleSettingsSave}/>}
+      {screen==='stage-select' && <StageSelect onSelect={handleStageSelect} onBack={()=>setScreen('menu')}/>}
+      {screen==='game' && selectedStage && <GameScreen key={gameKey} stage={selectedStage} settings={settings} onComplete={handleGameComplete} onRestart={handleRetry} onExit={()=>setScreen('stage-select')}/>}
+      {screen==='result' && gameResult && <ResultScreen result={gameResult} onRetry={handleRetry} onBack={()=>setScreen('stage-select')}/>}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
+
+"""
+
+def main():
+    tmp = tempfile.NamedTemporaryFile(mode='w', suffix='.html', delete=False, encoding='utf-8')
+    tmp.write(HTML)
+    tmp.close()
+    print(f'Opening game in browser...')
+    print(f'Temp file: {tmp.name}')
+    webbrowser.open('file://' + tmp.name)
+    input('Press Enter to quit and delete temp file...')
+    os.unlink(tmp.name)
+
+if __name__ == '__main__':
+    main()
